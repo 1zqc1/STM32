@@ -1,0 +1,12 @@
+{
+    "configurations": [
+        {
+            "name": "STM32",
+            "compileCommands": "${workspaceFolder}/build/debug_GCC_STM32C532CCT6/compile_commands.json",
+            "intelliSenseMode": "windows-msvc-x64",
+            "cStandard": "gnu23",
+            "cppStandard": "gnu++17"
+        }
+    ],
+    "version": 4
+}

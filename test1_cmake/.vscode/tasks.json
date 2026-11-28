@@ -1,0 +1,51 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "STM32C532 Build",
+      "type": "cmake",
+      "command": "build",
+      "preset": "debug_GCC_STM32C532CCT6",
+      "targets": [
+        "test1"
+      ]
+    },
+    {
+      "label": "STM32C532 Flash and Run",
+      "type": "process",
+      "command": "pwsh.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/.vscode/flash-stm32.ps1",
+        "-FirmwarePath",
+        "${workspaceFolder}/build/debug_GCC_STM32C532CCT6/test1.elf",
+        "-ProbeSerialNumber",
+        "${input:stlinkSerialNumber}",
+        "-ProgrammerPath",
+        "${input:programmerPath}"
+      ],
+      "dependsOn": "STM32C532 Build",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "stlinkSerialNumber",
+      "type": "promptString",
+      "description": "ST-LINK serial number from STM32CubeProgrammer (24 hexadecimal characters)"
+    },
+    {
+      "id": "programmerPath",
+      "type": "promptString",
+      "description": "Full path to STM32_Programmer_CLI.exe"
+    }
+  ]
+}
