@@ -19,37 +19,85 @@ enum
     PWM_CYCLES_PER_JOG = PWM_HZ * BENCH_JOG_MS / 1000
 };
 
-#define PWM_PIN     LL_GPIO_PIN_8
-#define DIR_A_PIN   LL_GPIO_PIN_0
-#define DIR_B_PIN   LL_GPIO_PIN_1
-#define DIR_PINS    (DIR_A_PIN | DIR_B_PIN)
+#define M1_PWM_PIN  LL_GPIO_PIN_8
+#define M1_INA_PIN  LL_GPIO_PIN_0
+#define M1_INB_PIN  LL_GPIO_PIN_1
+#define M2_PWM_PIN  LL_GPIO_PIN_5
+#define M2_INA_PIN  LL_GPIO_PIN_7
+#define M2_INB_PIN  LL_GPIO_PIN_15
+#define PWM_PINS    (M1_PWM_PIN | M2_PWM_PIN)
+#define DIR_B_PINS  (M1_INA_PIN | M1_INB_PIN | M2_INB_PIN)
 #define UART_ERRORS (USART_ISR_PE | USART_ISR_FE | USART_ISR_NE | USART_ISR_ORE)
 
 _Static_assert(PWM_CYCLES_PER_JOG > 0 && PWM_CYCLES_PER_JOG <= 65536,
                "Jog duration must fit the TIM1 repetition counter.");
 
 static const char commands[] =
-    "M1 bench, 20 kHz. arm then f/r or run f/run r within 5 s; s stop; ! immediate stop;\r\n"
-    "status or Enter: state; e encoder; m monitor; ? help.\r\n";
+    "M1/M2 bench, 20 kHz. Select m1, m2 or both (default m1).\r\n"
+    "arm then f/r or run f/run r within 5 s; s or ! stops both.\r\n"
+    "status or Enter: state; e both encoders; m monitor; ? help.\r\n";
 
-static void set_direction(uint32_t pins_high)
+static void set_direction(uint32_t port_a_high, uint32_t port_b_high)
 {
-    /* One BSRR write avoids a transient opposite-direction command. */
-    GPIOB->BSRR = pins_high | ((DIR_PINS & ~pins_high) << 16U);
+    /* Switch direction only while both PWM outputs are low. */
+    GPIOA->BSRR = port_a_high | ((M2_INA_PIN & ~port_a_high) << 16U);
+    GPIOB->BSRR = port_b_high | ((DIR_B_PINS & ~port_b_high) << 16U);
 }
 
 system_status_t pre_system_init_hook(void)
 {
     /* Hold PWM low before driving either direction pin. */
     LL_AHB2_GRP1_EnableClock(LL_AHB2_GRP1_PERIPH_GPIOA | LL_AHB2_GRP1_PERIPH_GPIOB);
-    LL_GPIO_ResetOutputPin(GPIOA, PWM_PIN);
-    LL_GPIO_SetPinOutputType(GPIOA, PWM_PIN, LL_GPIO_OUTPUT_PUSHPULL);
-    LL_GPIO_SetPinMode(GPIOA, PWM_PIN, LL_GPIO_MODE_OUTPUT);
-    set_direction(0U);
-    LL_GPIO_SetPinOutputType(GPIOB, DIR_PINS, LL_GPIO_OUTPUT_PUSHPULL);
-    LL_GPIO_SetPinMode(GPIOB, DIR_A_PIN, LL_GPIO_MODE_OUTPUT);
-    LL_GPIO_SetPinMode(GPIOB, DIR_B_PIN, LL_GPIO_MODE_OUTPUT);
+    LL_GPIO_ResetOutputPin(GPIOA, PWM_PINS);
+    LL_GPIO_SetPinOutputType(GPIOA, PWM_PINS | M2_INA_PIN, LL_GPIO_OUTPUT_PUSHPULL);
+    LL_GPIO_SetPinMode(GPIOA, M1_PWM_PIN, LL_GPIO_MODE_OUTPUT);
+    LL_GPIO_SetPinMode(GPIOA, M2_PWM_PIN, LL_GPIO_MODE_OUTPUT);
+    set_direction(0U, 0U);
+    LL_GPIO_SetPinOutputType(GPIOB, DIR_B_PINS, LL_GPIO_OUTPUT_PUSHPULL);
+    LL_GPIO_SetPinMode(GPIOB, M1_INA_PIN, LL_GPIO_MODE_OUTPUT);
+    LL_GPIO_SetPinMode(GPIOB, M1_INB_PIN, LL_GPIO_MODE_OUTPUT);
+    LL_GPIO_SetPinMode(GPIOA, M2_INA_PIN, LL_GPIO_MODE_OUTPUT);
+    LL_GPIO_SetPinMode(GPIOB, M2_INB_PIN, LL_GPIO_MODE_OUTPUT);
     return SYSTEM_OK;
+}
+
+/* TIM8 is 16-bit. Sample every foreground iteration, well before half
+   a revolution of the counter (32768 edges) can elapse at bench speeds. */
+static uint16_t m2_previous_raw;
+static uint32_t m2_count;
+static uint32_t m2_monitor_previous;
+
+static void prepare_m2_encoder(void)
+{
+    const uint32_t input = LL_TIM_ACTIVEINPUT_DIRECT | LL_TIM_ICPSC_DIV1
+                         | LL_TIM_IC_FILTER_FDIV32_N8 | LL_TIM_IC_POLARITY_RISING;
+    LL_APB2_GRP1_EnableClock(LL_APB2_GRP1_PERIPH_TIM8);
+    /* PB10 (J1-15) and PB13 (J2-19) are TIM8_CH1/CH2, both AF2. */
+    LL_GPIO_SetAFPin_8_15(GPIOB, LL_GPIO_PIN_10, LL_GPIO_AF_2);
+    LL_GPIO_SetAFPin_8_15(GPIOB, LL_GPIO_PIN_13, LL_GPIO_AF_2);
+    LL_GPIO_SetPinMode(GPIOB, LL_GPIO_PIN_10, LL_GPIO_MODE_ALTERNATE);
+    LL_GPIO_SetPinMode(GPIOB, LL_GPIO_PIN_13, LL_GPIO_MODE_ALTERNATE);
+    LL_TIM_SetAutoReload(TIM8, UINT16_MAX);
+    LL_TIM_SetClockSource(TIM8, LL_TIM_CLK_ENCODER_X4_TI12);
+    LL_TIM_IC_Config(TIM8, LL_TIM_CHANNEL_CH1, input);
+    LL_TIM_IC_Config(TIM8, LL_TIM_CHANNEL_CH2, input);
+    LL_TIM_SetCounter(TIM8, 0U);
+    LL_TIM_CC_EnableChannel(TIM8, LL_TIM_CHANNEL_CH1 | LL_TIM_CHANNEL_CH2);
+    LL_TIM_EnableCounter(TIM8);
+}
+
+static void update_m2_encoder(bench_control_t *bench, uint32_t now)
+{
+    const uint16_t raw = (uint16_t)LL_TIM_GetCounter(TIM8);
+    const uint16_t difference = (uint16_t)(raw - m2_previous_raw);
+    if (difference != 0U)
+    {
+        const int32_t delta = difference <= INT16_MAX ? (int32_t)difference
+                                                       : (int32_t)difference - 65536;
+        m2_count += (uint32_t)delta;
+        m2_previous_raw = raw;
+        bench->encoder_changed_at = now;
+    }
 }
 
 static bool prepare_timers(void)
@@ -60,7 +108,7 @@ static bool prepare_timers(void)
                                     - period_ticks * PWM_DUTY_PERCENT / 100U;
 
     /* Refuse to arm if the generated settings would change the burst.
-       PWM2 holds PA8 low when the final update resets CNT and clears CEN. */
+       PWM2 holds selected outputs low when the final update resets CNT and clears CEN. */
     if (period_ticks < 100U || period_ticks > 65536U
         || timer_clock != PWM_HZ * period_ticks || LL_TIM_GetPrescaler(TIM1) != 0U
         || !LL_TIM_IsEnabledOnePulseMode(TIM1)
@@ -74,12 +122,19 @@ static bool prepare_timers(void)
     }
 
     LL_DBGMCU_APB2_GRP1_UnFreezePeriph(LL_DBGMCU_TIM1_STOP);
+    /* PA5 can stay driven low as a GPIO until CH3 is configured and enabled. */
+    LL_TIM_OC_SetMode(TIM1, LL_TIM_CHANNEL_CH3, LL_TIM_OCMODE_FORCED_INACTIVE);
+    LL_TIM_OC_SetPolarity(TIM1, LL_TIM_CHANNEL_CH3, LL_TIM_OCPOLARITY_HIGH);
+    LL_TIM_OC_SetCompareValue(TIM1, LL_TIM_OC_COMPARE_UNIT_3, expected_compare);
     LL_TIM_GenerateEvent_UPDATE(TIM1);
-    LL_TIM_CC_EnableChannel(TIM1, LL_TIM_CHANNEL_CH1);
+    LL_TIM_CC_EnableChannel(TIM1, LL_TIM_CHANNEL_CH1 | LL_TIM_CHANNEL_CH3);
     LL_TIM_EnableAllOutputs(TIM1);
+    LL_GPIO_SetAFPin_0_7(GPIOA, M2_PWM_PIN, LL_GPIO_AF_2);
+    LL_GPIO_SetPinMode(GPIOA, M2_PWM_PIN, LL_GPIO_MODE_ALTERNATE);
 
     LL_TIM_CC_EnableChannel(TIM2, LL_TIM_CHANNEL_CH1 | LL_TIM_CHANNEL_CH2);
     LL_TIM_EnableCounter(TIM2);
+    prepare_m2_encoder();
     return true;
 }
 
@@ -152,11 +207,13 @@ static void service_encoder_monitor(bench_control_t *bench, uint32_t now)
     bench_encoder_sample_t sample;
     if (!uart_reply_dropped && uart_tx_read == uart_tx_write && bench_monitor_take(bench, now, &sample))
     {
-        char line[96];
-        (void)snprintf(line, sizeof(line), "MON cnt=%ld d=%ld A=%lu B=%lu ab=%u%u\r\n",
+        char line[128];
+        (void)snprintf(line, sizeof(line), "MON M1=%ld d=%ld A=%lu B=%lu ab=%u%u M2=%ld d2=%ld\r\n",
                        (long)sample.count, (long)sample.delta, (unsigned long)sample.a_edges,
                        (unsigned long)sample.b_edges, (unsigned)(sample.ab & 1U),
-                       (unsigned)((sample.ab >> 1U) & 1U));
+                       (unsigned)((sample.ab >> 1U) & 1U), (long)(int32_t)m2_count,
+                       (long)(int32_t)(m2_count - m2_monitor_previous));
+        m2_monitor_previous = m2_count;
         uart_write(line);
     }
 }
@@ -164,34 +221,54 @@ static void service_encoder_monitor(bench_control_t *bench, uint32_t now)
 static void stop_pwm(void)
 {
     LL_TIM_DisableCounter(TIM1);
+    LL_TIM_OC_SetMode(TIM1, LL_TIM_CHANNEL_CH1, LL_TIM_OCMODE_FORCED_INACTIVE);
+    LL_TIM_OC_SetMode(TIM1, LL_TIM_CHANNEL_CH3, LL_TIM_OCMODE_FORCED_INACTIVE);
+    set_direction(0U, 0U);
     LL_TIM_EnableOnePulseMode(TIM1);
     LL_TIM_GenerateEvent_UPDATE(TIM1);
-    set_direction(0U);
 }
 
-static void start_pwm(bool forward, bool continuous)
+static void start_pwm(bench_target_t target, bool forward, bool continuous)
 {
     stop_pwm();
     if (continuous)
     {
         LL_TIM_DisableOnePulseMode(TIM1);
     }
-    set_direction(forward ? DIR_B_PIN : DIR_A_PIN);
+    const bool drive_m1 = target != BENCH_TARGET_M2;
+    const bool drive_m2 = target != BENCH_TARGET_M1;
+    uint32_t port_a_high = 0U;
+    uint32_t port_b_high = 0U;
+    if (drive_m1)
+    {
+        LL_TIM_OC_SetMode(TIM1, LL_TIM_CHANNEL_CH1, LL_TIM_OCMODE_PWM2);
+        port_b_high |= forward ? M1_INB_PIN : M1_INA_PIN;
+    }
+    if (drive_m2)
+    {
+        LL_TIM_OC_SetMode(TIM1, LL_TIM_CHANNEL_CH3, LL_TIM_OCMODE_PWM2);
+        port_a_high = forward ? 0U : M2_INA_PIN;
+        port_b_high |= forward ? M2_INB_PIN : 0U;
+    }
+    set_direction(port_a_high, port_b_high);
     LL_TIM_EnableCounter(TIM1);
 }
 
 static void apply_event(bench_control_t *bench, bench_event_t event, uint32_t now)
 {
+    static const char *const targets[] = {
+        [BENCH_TARGET_M1] = "M1", [BENCH_TARGET_M2] = "M2", [BENCH_TARGET_BOTH] = "BOTH"
+    };
     switch (event)
     {
         case BENCH_FORWARD:
         case BENCH_REVERSE:
-            start_pwm(event == BENCH_FORWARD, false);
+            start_pwm(bench->target, event == BENCH_FORWARD, false);
             uart_write(event == BENCH_FORWARD ? "JOG F\r\n" : "JOG R\r\n");
             break;
         case BENCH_RUN_FORWARD:
         case BENCH_RUN_REVERSE:
-            start_pwm(event == BENCH_RUN_FORWARD, true);
+            start_pwm(bench->target, event == BENCH_RUN_FORWARD, true);
             uart_write(event == BENCH_RUN_FORWARD ? "RUN F\r\n" : "RUN R\r\n");
             break;
         case BENCH_BRAKE:
@@ -204,13 +281,14 @@ static void apply_event(bench_control_t *bench, bench_event_t event, uint32_t no
             break;
         case BENCH_ENCODER:
         {
-            char line[34];
+            char line[48];
             const int32_t count = (int32_t)LL_TIM_GetCounter(TIM2);
-            (void)snprintf(line, sizeof(line), "ENC %ld\r\n", (long)count);
+            (void)snprintf(line, sizeof(line), "ENC M1=%ld M2=%ld\r\n", (long)count, (long)(int32_t)m2_count);
             uart_write(line);
             break;
         }
         case BENCH_MONITOR_TOGGLE:
+            m2_monitor_previous = m2_count;
             stop_pwm();
             uart_write(bench_monitor_toggle(bench, now, read_encoder_inputs())
                        ? "MON ON (10 Hz, motion disabled)\r\n" : "MON OFF\r\n");
@@ -218,6 +296,13 @@ static void apply_event(bench_control_t *bench, bench_event_t event, uint32_t no
         case BENCH_HELP:
             uart_write(commands);
             break;
+        case BENCH_TARGET_SELECTED:
+        {
+            char line[24];
+            (void)snprintf(line, sizeof(line), "TARGET %s\r\n", targets[bench->target]);
+            uart_write(line);
+            break;
+        }
         case BENCH_STATUS:
         case BENCH_WAIT:
         {
@@ -234,9 +319,10 @@ static void apply_event(bench_control_t *bench, bench_event_t event, uint32_t no
             }
             else
             {
-                (void)snprintf(line, sizeof(line), "STATUS state=%s monitor=%u stop_ms=%lu encoder_ms=%lu\r\n",
+                (void)snprintf(line, sizeof(line), "STATUS state=%s monitor=%u stop_ms=%lu encoder_ms=%lu target=%s\r\n",
                                states[bench->state], (unsigned)bench->monitor.enabled,
-                               (unsigned long)wait.stop_ms, (unsigned long)wait.encoder_ms);
+                               (unsigned long)wait.stop_ms, (unsigned long)wait.encoder_ms,
+                               targets[bench->target]);
             }
             uart_write(line);
             break;
@@ -277,6 +363,7 @@ _Noreturn void motor_bench_run(void)
     for (;;)
     {
         const uint32_t now = HAL_GetTick();
+        update_m2_encoder(&bench, now);
         const bench_event_t due = bench_poll(&bench, now, LL_TIM_GetCounter(TIM2),
                                              LL_TIM_IsEnabledCounter(TIM1) != 0U);
         apply_event(&bench, due, now);
