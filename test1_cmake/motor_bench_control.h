@@ -19,6 +19,7 @@ typedef enum
     BENCH_MONITOR_TOGGLE,
     BENCH_HELP,
     BENCH_STATUS,
+    BENCH_TARGET_SELECTED,
     BENCH_BUSY,
     BENCH_WAIT,
     BENCH_ARM_REQUIRED,
@@ -34,6 +35,13 @@ typedef enum
     BENCH_JOGGING,
     BENCH_RUNNING
 } bench_state_t;
+
+typedef enum
+{
+    BENCH_TARGET_M1,
+    BENCH_TARGET_M2,
+    BENCH_TARGET_BOTH
+} bench_target_t;
 
 typedef struct
 {
@@ -63,6 +71,7 @@ typedef struct
 typedef struct
 {
     bench_state_t state;
+    bench_target_t target;
     bench_monitor_t monitor;
     uint32_t armed_at;
     uint32_t started_at;

@@ -134,6 +134,35 @@ static void test_serial_responsiveness(void)
     assert(send_line(&bench, "e", boot + 1301U) == BENCH_ENCODER);
 }
 
+static void test_motor_target_selection(void)
+{
+    bench_control_t bench;
+    bench_reset(&bench, 0U, 0U);
+    assert(bench.target == BENCH_TARGET_M1);
+    assert(send_line(&bench, "arm", 1000U) == BENCH_ARMED);
+    assert(send_line(&bench, "m2", 1001U) == BENCH_TARGET_SELECTED);
+    assert(bench.target == BENCH_TARGET_M2);
+    assert(send_line(&bench, "f", 1002U) == BENCH_ARM_REQUIRED);
+    assert(send_line(&bench, "arm", 1003U) == BENCH_ARMED);
+    assert(send_line(&bench, "f", 1004U) == BENCH_FORWARD);
+    assert(send_line(&bench, "both", 1005U) == BENCH_BUSY);
+    assert(bench.target == BENCH_TARGET_M2);
+    assert(bench_poll(&bench, 1204U, 0U, false) == BENCH_BRAKE);
+
+    assert(send_line(&bench, "both", 1205U) == BENCH_TARGET_SELECTED);
+    assert(bench.target == BENCH_TARGET_BOTH);
+    assert(send_line(&bench, "arm", 2203U) == BENCH_WAIT);
+    assert(send_line(&bench, "arm", 2204U) == BENCH_ARMED);
+    assert(send_line(&bench, "run r", 2205U) == BENCH_RUN_REVERSE);
+    assert(send_line(&bench, "m1", 2206U) == BENCH_BUSY);
+    assert(bench.target == BENCH_TARGET_BOTH);
+    assert(bench_receive(&bench, '!', 2207U) == BENCH_BRAKE);
+    assert(bench.state == BENCH_DISARMED);
+    assert(bench.target == BENCH_TARGET_BOTH);
+    assert(send_line(&bench, "m1", 2208U) == BENCH_TARGET_SELECTED);
+    assert(bench.target == BENCH_TARGET_M1);
+}
+
 int main(void)
 {
     bench_control_t bench;
@@ -193,6 +222,7 @@ int main(void)
     test_encoder_monitor();
     test_continuous_motion();
     test_serial_responsiveness();
+    test_motor_target_selection();
     puts("Motor bench control and encoder monitor tests passed");
     return 0;
 }

@@ -38,6 +38,7 @@ void bench_reset(bench_control_t *bench, uint32_t now, uint32_t encoder_count)
 {
     *bench = (bench_control_t){
         .state = BENCH_DISARMED,
+        .target = BENCH_TARGET_M1,
         .stopped_at = now,
         .encoder_changed_at = now,
         .encoder_count = encoder_count
@@ -96,6 +97,21 @@ static bench_event_t handle_line(bench_control_t *bench, uint32_t now)
     if (strcmp(command, "m") == 0)
     {
         return BENCH_MONITOR_TOGGLE;
+    }
+
+    static const char *const targets[] = {
+        [BENCH_TARGET_M1] = "m1",
+        [BENCH_TARGET_M2] = "m2",
+        [BENCH_TARGET_BOTH] = "both"
+    };
+    for (unsigned i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i)
+    {
+        if (strcmp(command, targets[i]) == 0)
+        {
+            disarm(bench, now);
+            bench->target = (bench_target_t)i;
+            return BENCH_TARGET_SELECTED;
+        }
     }
 
     const bool arm = strcmp(command, "arm") == 0;
